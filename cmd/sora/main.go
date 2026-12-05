@@ -23,6 +23,7 @@ import (
 	"github.com/migadu/sora/cluster"
 	"github.com/migadu/sora/config"
 	"github.com/migadu/sora/db"
+	"github.com/migadu/sora/directory"
 	"github.com/migadu/sora/helpers"
 	"github.com/migadu/sora/logger"
 	"github.com/migadu/sora/pkg/errors"
@@ -694,6 +695,31 @@ func initializeServices(ctx context.Context, cfg config.Config, errorHandler *er
 		applySharedMailboxAccess(ctx, deps.resilientDB, cfg.SharedMailboxes)
 	} else {
 		logger.Info("Skipping database initialization - no server on this node queries it")
+	}
+
+	// This fork resolves every identity through LDAP. Refuse to start a node that
+	// can accept a login or a delivery without a directory configured.
+	ldapNeeded := false
+	for _, server := range cfg.GetAllServers() {
+		switch server.Type {
+		case "imap", "pop3", "managesieve", "lmtp":
+			ldapNeeded = true
+		}
+	}
+	if ldapNeeded && !cfg.LDAP.Enabled {
+		errorHandler.FatalError("initialize LDAP directory", fmt.Errorf("[ldap] enabled = true is required: credentials are not stored in PostgreSQL"))
+		os.Exit(errorHandler.WaitForExit())
+	}
+	if cfg.LDAP.Enabled {
+		dir, dirErr := directory.NewLDAP(cfg.LDAP)
+		if dirErr != nil {
+			errorHandler.FatalError("initialize LDAP directory", dirErr)
+			os.Exit(errorHandler.WaitForExit())
+		}
+		defer dir.Close()
+		if deps.resilientDB != nil {
+			deps.resilientDB.SetDirectory(dir)
+		}
 	}
 
 	// Start database metrics and health monitoring if database is available

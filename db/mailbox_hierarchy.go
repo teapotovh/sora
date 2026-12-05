@@ -118,9 +118,8 @@ chk AS (
 )
 SELECT chk.problem,
        chk.account_id,
-       COALESCE((SELECT cr.address FROM credentials cr
-                  WHERE cr.account_id = chk.account_id AND cr.primary_identity
-                  LIMIT 1), ''),
+       COALESCE((SELECT a.primary_address FROM accounts a
+                  WHERE a.id = chk.account_id), ''),
        chk.id,
        chk.name,
        chk.path,

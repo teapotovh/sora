@@ -36,16 +36,19 @@ func (db *Database) RequestAccountPurge(ctx context.Context, tx pgx.Tx, email st
 
 	var accountID int64
 	var requestedAt time.Time
+	accountID, err = db.GetAccountIDByAddress(ctx, address.FullAddress())
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("account with email %s not found: %w", address.FullAddress(), err)
+	}
 	err = tx.QueryRow(ctx, `
 		UPDATE accounts a
 		SET deleted_at = COALESCE(a.deleted_at, now()),
 		    purge_requested_at = COALESCE(a.purge_requested_at, now()),
 		    purge_attempts = 0,
 		    purge_next_attempt_at = NULL
-		FROM credentials c
-		WHERE c.account_id = a.id AND LOWER(c.address) = $1
+		WHERE a.id = $1
 		RETURNING a.id, a.purge_requested_at
-	`, address.FullAddress()).Scan(&accountID, &requestedAt)
+	`, accountID).Scan(&accountID, &requestedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, time.Time{}, fmt.Errorf("account with email %s not found: %w", address.FullAddress(), consts.ErrUserNotFound)
 	}

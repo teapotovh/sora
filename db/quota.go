@@ -53,21 +53,16 @@ func (db *Database) GetAccountQuota(ctx context.Context, accountID int64) (*Acco
 }
 
 // GetAccountQuotaByEmail returns the storage limit and usage of the account that
-// owns the address (any of its credentials), soft-deleted or not. An unknown address
-// is consts.ErrUserNotFound; a malformed one wraps server.ErrInvalidAddress.
+// owns the address, soft-deleted or not. An unknown address is
+// consts.ErrUserNotFound; a malformed one wraps server.ErrInvalidAddress.
 func (db *Database) GetAccountQuotaByEmail(ctx context.Context, email string) (*AccountQuota, error) {
 	address, err := server.NewAddress(email)
 	if err != nil {
 		return nil, fmt.Errorf("invalid email address: %w", err)
 	}
-	var accountID int64
-	err = db.GetReadPoolWithContext(ctx).QueryRow(ctx,
-		"SELECT account_id FROM credentials WHERE LOWER(address) = $1", address.FullAddress()).Scan(&accountID)
+	accountID, err := db.GetAccountIDByAddress(ctx, address.FullAddress())
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, consts.ErrUserNotFound
-		}
-		return nil, fmt.Errorf("failed to find account: %w", err)
+		return nil, err
 	}
 	return db.GetAccountQuota(ctx, accountID)
 }
@@ -83,10 +78,11 @@ func (db *Database) SetAccountStorageQuota(ctx context.Context, tx pgx.Tx, email
 	if err := ValidateStorageQuota(quota); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidAccountRequest, err)
 	}
-	tag, err := tx.Exec(ctx, `
-		UPDATE accounts SET storage_quota = $2
-		WHERE id = (SELECT account_id FROM credentials WHERE LOWER(address) = $1)
-	`, address.FullAddress(), quota)
+	accountID, err := db.GetAccountIDByAddress(ctx, address.FullAddress())
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE accounts SET storage_quota = $2 WHERE id = $1`, accountID, quota)
 	if err != nil {
 		return fmt.Errorf("failed to set storage quota: %w", err)
 	}

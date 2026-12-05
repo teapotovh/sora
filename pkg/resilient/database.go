@@ -103,6 +103,7 @@ import (
 	"github.com/migadu/sora/config"
 	"github.com/migadu/sora/consts"
 	"github.com/migadu/sora/db"
+	"github.com/migadu/sora/directory"
 	"github.com/migadu/sora/helpers"
 	"github.com/migadu/sora/logger"
 	"github.com/migadu/sora/pkg/circuitbreaker"
@@ -158,6 +159,8 @@ type RuntimeFailoverManager struct {
 	// sharedAccessOff is applied to every pool's database, including one a
 	// reconnect adds later (SetSharedMailboxAccess). Guarded by mu.
 	sharedAccessOff bool
+	// directory is applied to every pool, including one a reconnect adds later.
+	directory directory.Directory
 }
 
 // readPoolsAreDistinct reports whether the read pools are replicas rather than the
@@ -191,6 +194,9 @@ type ResilientDatabase struct {
 	// Persistent authentication cache (optional, nil if disabled)
 	authCache authCacheInterface
 
+	// directory is the authoritative identity source. It is shared by every pool.
+	directory directory.Directory
+
 	// Close synchronization to prevent race with health checker
 	closeOnce sync.Once
 }
@@ -210,6 +216,25 @@ type authCacheInterface interface {
 // This should be called after creating the ResilientDatabase if auth cache is enabled.
 func (rd *ResilientDatabase) SetAuthCache(cache authCacheInterface) {
 	rd.authCache = cache
+}
+
+// SetDirectory sets the external identity source on the resilient database and
+// every pool it currently owns. Pools created later receive it too.
+func (rd *ResilientDatabase) SetDirectory(dir directory.Directory) {
+	rd.directory = dir
+	fm := rd.failoverManager
+	if fm == nil {
+		return
+	}
+	fm.mu.Lock()
+	defer fm.mu.Unlock()
+	fm.directory = dir
+	for _, pool := range fm.writePools {
+		pool.database.SetDirectory(dir)
+	}
+	for _, pool := range fm.readPools {
+		pool.database.SetDirectory(dir)
+	}
 }
 
 // isDatabaseFailure reports whether err shows the database failing: unreachable or
@@ -1004,6 +1029,7 @@ func newRuntimeFailoverManager(ctx context.Context, config *config.DatabaseConfi
 		}
 		migrationsPending = false
 
+		pool.SetDirectory(manager.directory)
 		dbPool := &DatabasePool{
 			database: pool,
 			host:     host,
@@ -1063,6 +1089,7 @@ func newRuntimeFailoverManager(ctx context.Context, config *config.DatabaseConfi
 				database: result.pool,
 				host:     result.host,
 			}
+			result.pool.SetDirectory(manager.directory)
 			dbPool.isHealthy.Store(true) // Start as healthy
 
 			manager.readPools = append(manager.readPools, dbPool)
@@ -1560,6 +1587,7 @@ func (rd *ResilientDatabase) attemptReconnectFailedHosts(ctx context.Context) {
 		dbPool.isHealthy.Store(true)
 
 		fm.mu.Lock()
+		pool.SetDirectory(fm.directory)
 		pool.SetSharedMailboxAccess(!fm.sharedAccessOff)
 		if failed.poolType == "write" {
 			// Keep the slices in sync while write hosts also serve reads, without

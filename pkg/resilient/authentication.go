@@ -10,10 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/migadu/sora/consts"
 	"github.com/migadu/sora/db"
-	"github.com/migadu/sora/logger"
+	"github.com/migadu/sora/directory"
 	"github.com/migadu/sora/pkg/retry"
 	"github.com/migadu/sora/server"
-	"golang.org/x/crypto/bcrypt"
 )
 
 var (
@@ -196,142 +195,33 @@ func (rd *ResilientDatabase) GetCredentialForTokenWithRetry(ctx context.Context,
 // M14; the backends equalise the same way). The exception is a cached hash that
 // a password change has made stale: the first failed login after the change
 // checks both the stale hash and the current one, and drops the stale entry.
+// AuthenticateWithRetry authenticates against the LDAP directory. The directory
+// is authoritative for identity and passwords. PostgreSQL stores only the mail
+// tenant. There is no local password hash, auth cache, or rehash.
 func (rd *ResilientDatabase) AuthenticateWithRetry(ctx context.Context, address, password string) (accountID int64, err error) {
-	// A replica may retain a password/account state after revocation.
-	ctx = context.WithValue(ctx, consts.UseMasterDBKey, true)
-	// The cached hash Step 1 already verified the password against, and the result.
-	var mismatchedHash string
-	var mismatchErr error
-
-	// --- Step 1: Try persistent auth cache (if enabled) ---
-	// The cache is ONLY populated from successful DB lookups, never from remote lookups.
-	if rd.authCache != nil {
-		cachedAccountID, cachedHash, cacheErr := rd.authCache.Get(ctx, address)
-		if cacheErr == nil {
-			// Cache hit — verify password locally using the cached hash
-			verifyErr := db.VerifyPassword(cachedHash, password)
-			if verifyErr == nil {
-				// Password matches cached hash — no database round-trip needed
-				return cachedAccountID, nil
-			}
-			// Password mismatch — the password may have changed since caching.
-			// Invalidate the stale entry and fall through to the authoritative DB.
-			// Use a bounded background context: the caller's request context may
-			// have expired or canceled while CPU-bound VerifyPassword ran, and a
-			// context-aborted Invalidate marks authCache unhealthy node-wide.
-			invCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			if invErr := rd.authCache.Invalidate(invCtx, address); invErr != nil {
-				logger.Warn("AuthCache: Failed to invalidate mismatched credentials", "address", address, "error", invErr)
-			}
-			mismatchedHash, mismatchErr = cachedHash, verifyErr
-		}
-		// Cache miss or cache error — proceed to PostgreSQL
+	if rd.directory == nil {
+		return 0, fmt.Errorf("%w: LDAP directory is not configured", server.ErrAuthServiceUnavailable)
 	}
 
-	// Capture before the primary lookup: an invalidation during the lookup or
-	// password verification must fence its later asynchronous cache fill.
-	var cacheGeneration uint64
-	if rd.authCache != nil {
-		cacheGeneration = rd.authCache.Generation()
-	}
-
-	// --- Step 2: Fetch credentials from the primary PostgreSQL database ---
-	config := retry.BackoffConfig{
-		InitialInterval: 250 * time.Millisecond,
-		MaxInterval:     2 * time.Second,
-		Multiplier:      1.5,
-		Jitter:          true,
-		MaxRetries:      2, // Auth retries should be limited
-		OperationName:   "db_authenticate",
-	}
-
-	type credResult struct {
-		ID   int64
-		Hash string
-	}
-
-	op := func(ctx context.Context) (any, error) {
-		id, hash, dbErr := rd.getOperationalDatabaseForOperation(ctx, true).GetCredentialForAuth(ctx, address)
-		if dbErr != nil {
-			return nil, dbErr
-		}
-		return credResult{ID: id, Hash: hash}, nil
-	}
-
-	result, err := rd.executeReadWithRetry(ctx, config, timeoutAuth, op, consts.ErrUserNotFound)
+	identity, err := rd.directory.Authenticate(ctx, address, password)
 	if err != nil {
-		// No account: spend the verification a wrong password spends, unless Step 1
-		// already did (an account deleted since it was cached).
-		if errors.Is(err, consts.ErrUserNotFound) && mismatchErr == nil {
-			db.DummyVerifyPassword(password)
+		switch {
+		case errors.Is(err, directory.ErrNotFound):
+			return 0, consts.ErrUserNotFound
+		case errors.Is(err, directory.ErrInvalidCredentials):
+			return 0, db.ErrInvalidCredentials
+		default:
+			return 0, fmt.Errorf("%w: %w", server.ErrAuthServiceUnavailable, err)
 		}
-		// NOTE: No logging here - let the calling server log with proper context
-		return 0, credentialLookupError(err)
 	}
 
-	cred := result.(credResult)
-	accountID = cred.ID
-	hashedPassword := cred.Hash
-
-	// --- Step 3: Verify password ---
-	// Step 1 already compared the password with this very hash, and the comparison
-	// is deterministic: a second one would make a wrong password cost twice as much
-	// for a cached account as for any other address.
-	if mismatchErr != nil && hashedPassword == mismatchedHash {
-		return 0, mismatchErr
+	accountID, err = rd.getOperationalDatabaseForOperation(ctx, true).EnsureAccount(ctx, identity)
+	if err != nil {
+		if errors.Is(err, consts.ErrUserNotFound) {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%w: %w", server.ErrAuthServiceUnavailable, err)
 	}
-	if err := db.VerifyPassword(hashedPassword, password); err != nil {
-		// NOTE: No logging here - let the calling server log with proper context
-		// (protocol, server name, cached status, etc)
-		return 0, err // Invalid password
-	}
-
-	// NOTE: No logging here - let the calling server log with proper context
-	// Backend servers log with cache=hit/miss, proxy servers log with method and cached status
-
-	// --- Step 4: Cache successful authentication (async, non-blocking) ---
-	if rd.authCache != nil {
-		go func() {
-			cacheCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			if putErr := rd.authCache.PutIfGeneration(cacheCtx, address, accountID, hashedPassword, cacheGeneration); putErr != nil {
-				logger.Warn("AuthCache: Failed to cache credentials", "address", address, "error", putErr)
-			}
-		}()
-	}
-
-	// --- Step 5: Asynchronously rehash if needed ---
-	if db.NeedsRehash(hashedPassword) {
-		go func() {
-			newHash, hashErr := bcrypt.GenerateFromPassword([]byte(password), db.BcryptCost)
-			if hashErr != nil {
-				logger.Error("Rehash: Failed to generate new hash", "address", address, "error", hashErr)
-				return
-			}
-
-			// If it's a BLF-CRYPT format, preserve the prefix
-			var newHashedPassword string
-			if strings.HasPrefix(hashedPassword, "{BLF-CRYPT}") {
-				newHashedPassword = "{BLF-CRYPT}" + string(newHash)
-			} else {
-				newHashedPassword = string(newHash)
-			}
-
-			// Use the configured write timeout for this background task.
-			// We create a new context because the original request context may have expired.
-			updateCtx, cancel := rd.withTimeout(context.Background(), timeoutWrite)
-			defer cancel()
-
-			// Use a new resilient call for the update
-			if changed, err := rd.RehashCredentialWithRetry(updateCtx, address, accountID, hashedPassword, newHashedPassword); err != nil {
-				logger.Error("Rehash: Failed to update password", "address", address, "error", err)
-			} else if changed {
-				logger.Info("Rehash: Successfully rehashed and updated password", "address", address)
-			}
-		}()
-	}
-
 	return accountID, nil
 }
 

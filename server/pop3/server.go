@@ -27,7 +27,6 @@ import (
 	"github.com/migadu/sora/server/idgen"
 	"github.com/migadu/sora/server/uploader"
 	"github.com/migadu/sora/storage"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/migadu/go-pop3/pop3"
 	"github.com/migadu/go-pop3/pop3server"
@@ -941,109 +940,22 @@ func (s *POP3Server) GetLookupCache() *lookupcache.LookupCache {
 // password was checked, "cache" (the lookup cache) or "main_db", and reason why the
 // check failed, in the words of the proxies' lines: "user_not_found",
 // "invalid_password", "unverifiable_hash" or "transient_error".
+// Authenticate checks a login against the LDAP directory. The directory is the
+// only identity source; there is no local password hash and no rehash.
 func (s *POP3Server) Authenticate(ctx context.Context, address, password string) (accountID int64, method, reason string, err error) {
-	// Check context before any work
 	if err := ctx.Err(); err != nil {
-		return 0, "main_db", "transient_error", err
+		return 0, "ldap", "transient_error", err
 	}
-
-	cacheGeneration := s.lookupCache.Generation()
-
-	// Check cache first if enabled
-	if s.lookupCache != nil {
-		cachedAccountID, found, cacheErr := s.lookupCache.Authenticate(address, password)
-		if cacheErr != nil {
-			// Cached authentication failure - return immediately without querying database
-			return 0, "cache", "invalid_password", cacheErr
-		}
-		if found {
-			// Cache hit with successful authentication - but check context is still valid
-			if err := ctx.Err(); err != nil {
-				return 0, "cache", "transient_error", err
-			}
-			return cachedAccountID, "cache", "", nil
-		}
-		// Cache miss - continue to database
-		logger.Debug("Authentication: cache miss, checking database", "address", address)
-	}
-
-	cacheGeneration = s.lookupCache.Generation()
-
-	// Fetch credentials from database (no caching - we handle that here)
-	accountID, hashedPassword, err := s.rdb.GetCredentialForAuthWithRetry(ctx, address)
+	accountID, err = s.rdb.AuthenticateWithRetry(ctx, address, password)
 	if err != nil {
-		if serverPkg.IsTemporaryAuthFailure(err) {
-			// The database could not be asked: no verdict on the credentials, so nothing
-			// is cached and the login is answered as a temporary failure.
-			return 0, "main_db", "transient_error", err
+		switch {
+		case errors.Is(err, consts.ErrUserNotFound):
+			return 0, "ldap", "user_not_found", err
+		case errors.Is(err, db.ErrInvalidCredentials):
+			return 0, "ldap", "invalid_password", err
+		default:
+			return 0, "ldap", "transient_error", err
 		}
-		// Equalize response timing with the wrong-password path (which runs bcrypt) so an
-		// attacker can't use response time to tell whether the account exists. (security-audit M14)
-		if errors.Is(err, consts.ErrUserNotFound) {
-			db.DummyVerifyPassword(password)
-		}
-		// Cache negative result if enabled (user not found)
-		if s.lookupCache != nil {
-			// AuthUserNotFound = 1 (from lookupcache package)
-			s.lookupCache.SetFailureIfGeneration(cacheGeneration, address, 1)
-		}
-		return 0, "main_db", "user_not_found", err
 	}
-
-	// Verify password
-	if err := db.VerifyPassword(hashedPassword, password); err != nil {
-		if errors.Is(err, db.ErrUnverifiableHash) {
-			// No password matches the stored hash, so this is no verdict on the submitted
-			// one: the stored data is at fault, and only an administrator can repair it.
-			// Answered like a database outage, as the proxies do: a temporary failure,
-			// not counted as a failed login (a block earned on it would outlast the
-			// repair), nothing cached. A cached login this password missed was dropped
-			// before the database was asked (LookupCache.Authenticate), so it cannot
-			// answer the next guess. VerifyPassword logged why, without the address.
-			return 0, "main_db", "unverifiable_hash", fmt.Errorf("%w: %w", serverPkg.ErrAuthServiceUnavailable, err)
-		}
-		// Cache negative result for invalid password if enabled
-		// AuthInvalidPassword = 2 (from lookupcache package)
-		if s.lookupCache != nil {
-			s.lookupCache.SetFailureIfGeneration(cacheGeneration, address, 2)
-		}
-		return 0, "main_db", "invalid_password", err
-	}
-
-	// Cache successful authentication if enabled
-	if s.lookupCache != nil {
-		s.lookupCache.SetSuccessIfGeneration(cacheGeneration, address, accountID, hashedPassword, password)
-	}
-
-	// Asynchronously rehash if needed
-	if db.NeedsRehash(hashedPassword) {
-		db.QueueRehash(address, func(updateCtx context.Context) {
-			newHash, hashErr := bcrypt.GenerateFromPassword([]byte(password), db.BcryptCost)
-			if hashErr != nil {
-				logger.Error("Rehash: Failed to generate new hash", "address", address, "error", hashErr)
-				return
-			}
-
-			// If it's a BLF-CRYPT format, preserve the prefix
-			var newHashedPassword string
-			if strings.HasPrefix(hashedPassword, "{BLF-CRYPT}") {
-				newHashedPassword = "{BLF-CRYPT}" + string(newHash)
-			} else {
-				newHashedPassword = string(newHash)
-			}
-
-			// Upgrade only the account/address/hash actually authenticated.
-			if changed, err := s.rdb.RehashCredentialWithRetry(updateCtx, address, accountID, hashedPassword, newHashedPassword); err != nil {
-				logger.Error("Rehash: Failed to update password", "address", address, "error", err)
-			} else if changed {
-				logger.Info("Rehash: Successfully rehashed and updated password", "address", address)
-				// Invalidate cache entry since password hash changed
-				if s.lookupCache != nil {
-					s.lookupCache.Invalidate(address)
-				}
-			}
-		})
-	}
-
-	return accountID, "main_db", "", nil
+	return accountID, "ldap", "", nil
 }

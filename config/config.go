@@ -1979,6 +1979,40 @@ type AuthCacheConfig struct {
 	PurgeUnused     string `toml:"purge_unused"`     // Purge entries unused for this duration (default: "168h" = 7 days)
 }
 
+// LDAPConfig configures the external directory used for mail identities.
+//
+// This fork does not keep addresses or password hashes in PostgreSQL. Every login
+// is an LDAP bind, and LMTP resolves each recipient with an LDAP search.
+type LDAPConfig struct {
+	Enabled               bool   `toml:"enabled"`
+	URL                   string `toml:"url"`
+	StartTLS              bool   `toml:"starttls"`
+	TLSInsecureSkipVerify bool   `toml:"tls_insecure_skip_verify"`
+	BindDN                string `toml:"bind_dn"`
+	BindPassword          string `toml:"bind_password"`
+	BaseDN                string `toml:"base_dn"`
+	UserFilter            string `toml:"user_filter"`
+	IDAttribute           string `toml:"id_attribute"`
+	MailAttribute         string `toml:"mail_attribute"`
+	AliasAttribute        string `toml:"alias_attribute"`
+	QuotaAttribute        string `toml:"quota_attribute"`
+	EnabledAttribute      string `toml:"enabled_attribute"`
+	Connections           int    `toml:"connections"`
+	Timeout               string `toml:"timeout"`
+}
+
+// GetTimeout parses the LDAP timeout, falling back to five seconds.
+func (l *LDAPConfig) GetTimeout() time.Duration {
+	if l.Timeout == "" {
+		return 5 * time.Second
+	}
+	d, err := helpers.ParseDuration(l.Timeout)
+	if err != nil || d <= 0 {
+		return 5 * time.Second
+	}
+	return d
+}
+
 // [auth_cache] defaults, used for absent and for unparsable values alike.
 const (
 	defaultAuthCacheMaxAge          = 24 * time.Hour
@@ -2102,6 +2136,7 @@ func (b *MaintenanceConfig) GetKickRate() float64 {
 type Config struct {
 	Logging          LoggingConfig          `toml:"logging"`
 	Database         DatabaseConfig         `toml:"database"`
+	LDAP             LDAPConfig             `toml:"ldap"`
 	S3               S3Config               `toml:"s3"`
 	TLS              TLSConfig              `toml:"tls"`
 	Cluster          ClusterConfig          `toml:"cluster"`
@@ -2229,6 +2264,15 @@ func NewDefaultConfig() Config {
 		},
 		AuthCache: AuthCacheConfig{
 			Path: DefaultAuthCachePath,
+		},
+		LDAP: LDAPConfig{
+			UserFilter:     "(|(mail=%s)(mailAlternateAddress=%s))",
+			IDAttribute:    "entryuuid",
+			MailAttribute:  "mail",
+			AliasAttribute: "mailAlternateAddress",
+			QuotaAttribute: "mailQuota",
+			Connections:    8,
+			Timeout:        "5s",
 		},
 		Metadata: MetadataConfig{
 			MaxEntrySize:         65536,   // 64KB per entry

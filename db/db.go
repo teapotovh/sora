@@ -75,6 +75,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // For database/sql compatibility
 	"github.com/migadu/sora/config"
 	"github.com/migadu/sora/consts"
+	"github.com/migadu/sora/directory"
 	"github.com/migadu/sora/logger"
 	"github.com/migadu/sora/pkg/metrics"
 	"github.com/prometheus/client_golang/prometheus"
@@ -123,8 +124,9 @@ type Database struct {
 	ReadPool                     *pgxpool.Pool    // Read operations pool
 	WriteFailover                *FailoverManager // Failover manager for write operations
 	ReadFailover                 *FailoverManager // Failover manager for read operations
-	uidValidityMismatchLoggedMap sync.Map         // Tracks mailbox IDs that have already logged UIDVALIDITY mismatch (mailboxID -> bool)
-	AccountDomainCache           sync.Map         // Cache for account_id -> domain string
+	directory                    directory.Directory
+	uidValidityMismatchLoggedMap sync.Map // Tracks mailbox IDs that have already logged UIDVALIDITY mismatch (mailboxID -> bool)
+	AccountDomainCache           sync.Map // Cache for account_id -> domain string
 	// Striped locks preventing connection starvation, indexed by mailbox ID (see LockMailbox).
 	mailboxMutexes [mailboxLockStripes]sync.Mutex
 	fetchChunkSize int // Number of messages to fetch per chunk for large result sets
@@ -173,10 +175,9 @@ func (db *Database) GetAccountDomain(ctx context.Context, accountID int64) (stri
 
 	var domain string
 	err := db.GetReadPoolWithContext(ctx).QueryRow(ctx, `
-		SELECT domain
-		FROM credentials
-		WHERE account_id = $1 AND primary_identity = TRUE
-		LIMIT 1
+		SELECT SPLIT_PART(primary_address, '@', 2)
+		FROM accounts
+		WHERE id = $1 AND primary_address IS NOT NULL
 	`, accountID).Scan(&domain)
 
 	if err != nil {

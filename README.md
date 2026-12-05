@@ -1,5 +1,15 @@
 # Sora
 
+> **Teapot fork.** This fork removes the `credentials` table. LDAP is the only
+> source of identity and passwords: logins are LDAP binds, and LMTP resolves
+> recipients with an LDAP search. PostgreSQL keeps only the local mail tenant:
+> `accounts.external_id` (the LDAP `entryuuid`), `accounts.primary_address`,
+> quota, deletion state, mailboxes, messages, and Sieve scripts. See the
+> `[ldap]` section in `config.toml.example`. `sora-admin` account and credential
+> provisioning commands do not apply to this fork; use the directory.
+>
+> This fork is maintained at https://github.com/teapotovh/sora.
+
 Sora is a mail server written in Go. It stores mail for many accounts and serves it to mail
 clients over IMAP and POP3. It takes incoming mail from your mail transfer agent over LMTP, runs
 each user's Sieve filters, and lets users manage those filters over ManageSieve. An Admin API

@@ -350,46 +350,10 @@ func (db *Database) UpdatePassword(ctx context.Context, tx pgx.Tx, address strin
 	return nil
 }
 
-// GetCredentialForAuth retrieves the account ID and hashed password for a given address.
-// It does not perform any password verification.
+// GetCredentialForAuth is retained only for source compatibility. Local password
+// authentication is disabled in this fork: identities and passwords live in LDAP.
 func (db *Database) GetCredentialForAuth(ctx context.Context, address string) (accountID int64, hashedPassword string, err error) {
-	start := time.Now()
-	defer func() {
-		status := "success"
-		if err != nil {
-			if errors.Is(err, consts.ErrUserNotFound) {
-				status = "not_found"
-			} else {
-				status = "error"
-			}
-		}
-		metrics.DBQueryDuration.WithLabelValues("auth_get_credential", "read").Observe(time.Since(start).Seconds())
-		metrics.DBQueriesTotal.WithLabelValues("auth_get_credential", status, "read").Inc()
-	}()
-
-	normalizedAddress := strings.ToLower(strings.TrimSpace(address))
-	if normalizedAddress == "" {
-		return 0, "", errors.New("address cannot be empty")
-	}
-
-	err = db.GetReadPoolWithContext(ctx).QueryRow(ctx, `
-		SELECT c.account_id, c.password
-		FROM credentials c
-		JOIN accounts a ON c.account_id = a.id
-		WHERE LOWER(c.address) = $1 AND a.deleted_at IS NULL
-	`, normalizedAddress).Scan(&accountID, &hashedPassword)
-
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			// Address (identity) not found in the credentials table
-			return 0, "", consts.ErrUserNotFound
-		}
-		// Log other unexpected database errors
-		logger.Error("Database: error fetching credentials", "address", normalizedAddress, "err", err)
-		return 0, "", fmt.Errorf("database error during authentication: %w", err)
-	}
-
-	return accountID, hashedPassword, nil
+	return 0, "", errors.New("local password authentication is disabled; LDAP is the identity source")
 }
 
 // GetCredentialEpoch returns the account ID and the credential's "password epoch"
@@ -453,110 +417,71 @@ func (db *Database) GetCredentialForToken(ctx context.Context, address string) (
 	return accountID, hashedPassword, epoch, nil
 }
 
-// GetAccountIDByAddress retrieves the main user ID associated with a given identity (address)
-// by looking it up in the `credentials` table.
+// GetAccountIDByAddress retrieves the local mail tenant for an address. The
+// address is resolved through the directory and the tenant is created on first
+// use.
 func (db *Database) GetAccountIDByAddress(ctx context.Context, address string) (int64, error) {
-	var accountID int64
 	normalizedAddress := strings.ToLower(strings.TrimSpace(address))
-
 	if normalizedAddress == "" {
 		return 0, errors.New("address cannot be empty")
 	}
-
-	// Query the credentials table for the account_id associated with the address
-	err := db.GetReadPoolWithContext(ctx).QueryRow(ctx, "SELECT account_id FROM credentials WHERE LOWER(address) = $1", normalizedAddress).Scan(&accountID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			// Identity (address) not found in the credentials table
-			return 0, consts.ErrUserNotFound
-		}
-		logger.Error("Database: error fetching account ID", "address", normalizedAddress, "err", err)
-		return 0, fmt.Errorf("database error fetching account ID: %w", err)
-	}
-	return accountID, nil
+	return db.LookupAddress(ctx, normalizedAddress)
 }
 
-// GetAccountAddresses returns the ID of the account that address is a credential of, as
-// GetAccountIDByAddress does, and every address of that account (address included), in
-// one query. It returns consts.ErrUserNotFound when no account has the address.
+// GetAccountAddresses returns the ID of the account that address belongs to and
+// every address of that account, including aliases, from the directory.
 func (db *Database) GetAccountAddresses(ctx context.Context, address string) (int64, []string, error) {
 	normalizedAddress := strings.ToLower(strings.TrimSpace(address))
 	if normalizedAddress == "" {
 		return 0, nil, errors.New("address cannot be empty")
 	}
 
-	rows, err := db.GetReadPoolWithContext(ctx).Query(ctx, `
-		SELECT account_id, address FROM credentials
-		WHERE account_id = (SELECT account_id FROM credentials WHERE LOWER(address) = $1)`, normalizedAddress)
+	identity, err := db.ResolveAddress(ctx, normalizedAddress)
 	if err != nil {
-		return 0, nil, fmt.Errorf("database error fetching account addresses: %w", err)
+		return 0, nil, err
 	}
-	defer rows.Close()
+	accountID, err := db.EnsureAccount(ctx, identity)
+	if err != nil {
+		return 0, nil, err
+	}
 
-	var accountID int64
-	var addresses []string
-	for rows.Next() {
-		var addr string
-		if err := rows.Scan(&accountID, &addr); err != nil {
-			return 0, nil, fmt.Errorf("database error scanning account addresses: %w", err)
-		}
-		addresses = append(addresses, addr)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, nil, fmt.Errorf("database error fetching account addresses: %w", err)
-	}
+	addresses := append([]string(nil), identity.Addresses...)
 	if len(addresses) == 0 {
-		return 0, nil, consts.ErrUserNotFound
+		addresses = []string{identity.PrimaryAddress}
 	}
 	return accountID, addresses, nil
 }
 
-// GetActiveAccountIDByAddress retrieves the account ID for a given credential address,
-// ensuring the account is not deleted. This is the preferred method for LMTP/SMTP
-// recipient validation where we need to reject deleted accounts.
+// GetActiveAccountIDByAddress resolves an active recipient for LMTP. The
+// directory is asked on every call; there is no cache. A soft-deleted tenant is
+// restored when the directory user still exists and no purge was requested.
 func (db *Database) GetActiveAccountIDByAddress(ctx context.Context, address string) (int64, error) {
-	var accountID int64
 	normalizedAddress := strings.ToLower(strings.TrimSpace(address))
-
 	if normalizedAddress == "" {
 		return 0, errors.New("address cannot be empty")
 	}
-
-	// Query credentials with account deletion check
-	err := db.GetReadPoolWithContext(ctx).QueryRow(ctx, `
-		SELECT c.account_id
-		FROM credentials c
-		JOIN accounts a ON c.account_id = a.id
-		WHERE LOWER(c.address) = $1 AND a.deleted_at IS NULL
-	`, normalizedAddress).Scan(&accountID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, consts.ErrUserNotFound
-		}
-		logger.Error("Database: error fetching active account ID", "address", normalizedAddress, "err", err)
-		return 0, fmt.Errorf("database error fetching active account ID: %w", err)
-	}
-	return accountID, nil
+	return db.LookupAddress(ctx, normalizedAddress)
 }
 
 // GetPrimaryEmailForAccount retrieves the primary email address for a given account ID.
 func (db *Database) GetPrimaryEmailForAccount(ctx context.Context, accountID int64) (server.Address, error) {
 	var email string
 	err := db.GetReadPoolWithContext(ctx).QueryRow(ctx,
-		"SELECT address FROM credentials WHERE account_id = $1 AND primary_identity = TRUE",
+		"SELECT primary_address FROM accounts WHERE id = $1",
 		accountID).Scan(&email)
 
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			// This case is an error because every account should have a primary email.
+		if errors.Is(err, pgx.ErrNoRows) || email == "" {
 			return server.Address{}, fmt.Errorf("no primary email found for account ID %d", accountID)
 		}
 		return server.Address{}, fmt.Errorf("database error getting primary email for account ID %d: %w", accountID, err)
 	}
+	if email == "" {
+		return server.Address{}, fmt.Errorf("no primary email found for account ID %d", accountID)
+	}
 
 	address, err := server.NewAddress(email)
 	if err != nil {
-		// This indicates a data integrity issue, as addresses in the DB should be valid.
 		return server.Address{}, fmt.Errorf("invalid primary email format in database for account ID %d: %w", accountID, err)
 	}
 

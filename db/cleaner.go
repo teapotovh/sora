@@ -1416,12 +1416,6 @@ func (d *Database) FinalizeAccountDeletions(ctx context.Context, tx pgx.Tx, acco
 		return 0, nil
 	}
 
-	// First, delete credentials associated with the accounts.
-	_, err = tx.Exec(ctx, "DELETE FROM credentials WHERE account_id = ANY($1)", confirmed)
-	if err != nil {
-		return 0, fmt.Errorf("failed to batch delete credentials during finalization: %w", err)
-	}
-
 	// Finally, delete the accounts themselves.
 	// The ON DELETE RESTRICT on messages provides a final safety check.
 	result, err := tx.Exec(ctx, "DELETE FROM accounts WHERE id = ANY($1) AND deleted_at IS NOT NULL", confirmed)

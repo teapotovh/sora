@@ -553,9 +553,9 @@ func newMailboxOwnerDomain(ctx context.Context, tx pgx.Tx, accountID int64, name
 	}
 	var domain string
 	err := tx.QueryRow(ctx, `
-		SELECT SPLIT_PART(address, '@', 2)
-		FROM credentials
-		WHERE account_id = $1 AND primary_identity = TRUE
+		SELECT SPLIT_PART(primary_address, '@', 2)
+		FROM accounts
+		WHERE id = $1 AND primary_address IS NOT NULL
 	`, accountID).Scan(&domain)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user domain for shared mailbox: %w", err)
@@ -590,8 +590,8 @@ func grantNewSharedMailboxACL(ctx context.Context, tx pgx.Tx, accountID int64, n
 
 	var creatorEmail string
 	err := tx.QueryRow(ctx, `
-		SELECT address FROM credentials
-		WHERE account_id = $1 AND primary_identity = TRUE
+		SELECT primary_address FROM accounts
+		WHERE id = $1 AND primary_address IS NOT NULL
 	`, accountID).Scan(&creatorEmail)
 	if err != nil {
 		return fmt.Errorf("failed to get creator email: %w", err)

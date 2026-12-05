@@ -49,7 +49,7 @@ func lockNotifyMailboxForMutation(ctx context.Context, tx pgx.Tx, actorID int64,
 			SELECT m.id,2 FROM mailbox_acls a JOIN mailboxes m ON m.id=a.mailbox_id
 			WHERE $3::boolean AND a.identifier='anyone' AND position('l' IN a.rights)>0 AND m.is_shared=TRUE
 			  AND m.deleted_at IS NULL AND LOWER(m.name)=LOWER($2)
-			  AND m.owner_domain=(SELECT domain FROM credentials WHERE account_id=$1 AND primary_identity=TRUE)
+			  AND m.owner_domain=(SELECT SPLIT_PART(primary_address, '@', 2) FROM accounts WHERE id=$1 AND primary_address IS NOT NULL)
 		), winner AS (SELECT id FROM candidates ORDER BY priority,id LIMIT 1)
 		SELECT m.id,m.name,LOWER(m.name),m.uid_validity,m.account_id,
 		       EXISTS(SELECT 1 FROM subscriptions s WHERE s.account_id=$1 AND LOWER(s.mailbox_name)=LOWER(m.name))

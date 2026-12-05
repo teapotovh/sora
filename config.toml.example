@@ -53,6 +53,34 @@ format = "console"        # Log format: "json" for structured JSON logs, "consol
 level = "info"            # Log level: "debug", "info", "warn", "error"
 
 
+# LDAP IDENTITY (TEAPOT FORK)
+# =============================================================================
+# This fork does not store addresses or password hashes in PostgreSQL. The LDAP
+# directory is the only identity source: every login is an LDAP bind, and LMTP
+# resolves each recipient with an LDAP search. The local accounts table keeps
+# the mail tenant only (external ID, primary address, quota, deletion state).
+#
+# The default filter matches both the canonical mail attribute and aliases.
+# id_attribute must be stable across renames; entryuuid is the default.
+
+[ldap]
+enabled = true
+url = "ldap://bottin-server.storage:389"
+starttls = false
+tls_insecure_skip_verify = false
+bind_dn = "cn=admin,dc=teapot,dc=ovh"
+bind_password = "change-me"
+base_dn = "ou=users,dc=teapot,dc=ovh"
+user_filter = "(|(mail=%s)(mailAlternateAddress=%s))"
+id_attribute = "entryuuid"
+mail_attribute = "mail"
+alias_attribute = "mailAlternateAddress"
+quota_attribute = "mailQuota"
+enabled_attribute = ""
+connections = 8
+timeout = "5s"
+
+
 # DATABASE CONFIGURATION
 # =============================================================================
 # PostgreSQL database connection settings with read/write split support.
