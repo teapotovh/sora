@@ -2000,6 +2000,9 @@ type LDAPConfig struct {
 	EnabledAttribute      string `toml:"enabled_attribute"`
 	Connections           int    `toml:"connections"`
 	Timeout               string `toml:"timeout"`
+	Retries               int    `toml:"retries"`
+	RetryBackoff          string `toml:"retry_backoff"`
+	RetryBackoffMax       string `toml:"retry_backoff_max"`
 }
 
 // GetTimeout parses the LDAP timeout, falling back to five seconds.
@@ -2010,6 +2013,38 @@ func (l *LDAPConfig) GetTimeout() time.Duration {
 	d, err := helpers.ParseDuration(l.Timeout)
 	if err != nil || d <= 0 {
 		return 5 * time.Second
+	}
+	return d
+}
+
+// GetRetries returns the number of retries after a transient failure.
+func (l *LDAPConfig) GetRetries() int {
+	if l.Retries < 0 {
+		return 0
+	}
+	return l.Retries
+}
+
+// GetRetryBackoff parses the first retry delay, falling back to 100ms.
+func (l *LDAPConfig) GetRetryBackoff() time.Duration {
+	if l.RetryBackoff == "" {
+		return 100 * time.Millisecond
+	}
+	d, err := helpers.ParseDuration(l.RetryBackoff)
+	if err != nil || d <= 0 {
+		return 100 * time.Millisecond
+	}
+	return d
+}
+
+// GetRetryBackoffMax parses the largest retry delay, falling back to 1s.
+func (l *LDAPConfig) GetRetryBackoffMax() time.Duration {
+	if l.RetryBackoffMax == "" {
+		return time.Second
+	}
+	d, err := helpers.ParseDuration(l.RetryBackoffMax)
+	if err != nil || d <= 0 {
+		return time.Second
 	}
 	return d
 }
@@ -2275,6 +2310,9 @@ func NewDefaultConfig() Config {
 			QuotaAttribute:  "mailQuota",
 			Connections:     8,
 			Timeout:         "5s",
+			Retries:         2,
+			RetryBackoff:    "100ms",
+			RetryBackoffMax: "1s",
 		},
 		Metadata: MetadataConfig{
 			MaxEntrySize:         65536,   // 64KB per entry

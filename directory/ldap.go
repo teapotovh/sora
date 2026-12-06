@@ -16,10 +16,13 @@ import (
 )
 
 type ldapDirectory struct {
-	cfg     config.LDAPConfig
-	timeout time.Duration
-	tls     *tls.Config
-	pool    chan *ldap.Conn
+	cfg             config.LDAPConfig
+	timeout         time.Duration
+	retries         int
+	retryBackoff    time.Duration
+	retryBackoffMax time.Duration
+	tls             *tls.Config
+	pool            chan *ldap.Conn
 }
 
 // NewLDAP creates the LDAP directory client.
@@ -50,8 +53,11 @@ func NewLDAP(cfg config.LDAPConfig) (Directory, error) {
 	}
 
 	d := &ldapDirectory{
-		cfg:     cfg,
-		timeout: cfg.GetTimeout(),
+		cfg:             cfg,
+		timeout:         cfg.GetTimeout(),
+		retries:         cfg.GetRetries(),
+		retryBackoff:    cfg.GetRetryBackoff(),
+		retryBackoffMax: cfg.GetRetryBackoffMax(),
 		tls: &tls.Config{
 			MinVersion:         tls.VersionTLS12,
 			InsecureSkipVerify: cfg.TLSInsecureSkipVerify, //nolint:gosec // explicit operator choice
@@ -151,24 +157,35 @@ func (d *ldapDirectory) closeConn(conn *ldap.Conn) {
 }
 
 func (d *ldapDirectory) Lookup(ctx context.Context, address string) (Identity, error) {
-	return d.lookup(ctx, d.addressFilter(address))
+	return d.withRetry(ctx, func() (Identity, error) {
+		return d.lookup(ctx, d.addressFilter(address))
+	})
 }
 
 func (d *ldapDirectory) LookupRecipient(ctx context.Context, address string) (Identity, error) {
-	return d.lookup(ctx, d.recipientAddressFilter(address))
+	return d.withRetry(ctx, func() (Identity, error) {
+		return d.lookup(ctx, d.recipientAddressFilter(address))
+	})
 }
 
 func (d *ldapDirectory) LookupByID(ctx context.Context, externalID string) (Identity, error) {
 	filter := fmt.Sprintf("(%s=%s)", d.cfg.IDAttribute, ldap.EscapeFilter(externalID))
-	return d.lookup(ctx, filter)
+	return d.withRetry(ctx, func() (Identity, error) {
+		return d.lookup(ctx, filter)
+	})
 }
 
 func (d *ldapDirectory) Authenticate(ctx context.Context, address, password string) (Identity, error) {
 	if password == "" {
 		return Identity{}, ErrInvalidCredentials
 	}
+	return d.withRetry(ctx, func() (Identity, error) {
+		return d.authenticate(ctx, address, password)
+	})
+}
 
-	identity, err := d.Lookup(ctx, address)
+func (d *ldapDirectory) authenticate(ctx context.Context, address, password string) (Identity, error) {
+	identity, err := d.lookup(ctx, d.addressFilter(address))
 	if err != nil {
 		return Identity{}, err
 	}
@@ -191,6 +208,99 @@ func (d *ldapDirectory) Authenticate(ctx context.Context, address, password stri
 	}
 
 	return identity, nil
+}
+
+// withRetry runs an LDAP operation until it succeeds, the error is a verdict
+// on the caller rather than a failure of the directory, or the context ends.
+// It retries only transient failures, such as a DNS timeout or a reset
+// connection, with exponential backoff.
+func (d *ldapDirectory) withRetry(ctx context.Context, op func() (Identity, error)) (Identity, error) {
+	attempts := d.retries + 1
+	if attempts < 1 {
+		attempts = 1
+	}
+	backoff := d.retryBackoff
+	if backoff <= 0 {
+		backoff = time.Millisecond
+	}
+	maxBackoff := d.retryBackoffMax
+	if maxBackoff < backoff {
+		maxBackoff = backoff
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return Identity{}, ctx.Err()
+			case <-timer.C:
+			}
+			if backoff < maxBackoff {
+				backoff *= 2
+				if backoff > maxBackoff {
+					backoff = maxBackoff
+				}
+			}
+		}
+
+		identity, err := op()
+		if err == nil {
+			return identity, nil
+		}
+		if ctx.Err() != nil {
+			return Identity{}, ctx.Err()
+		}
+		if !isTransientLDAPError(err) {
+			return Identity{}, err
+		}
+
+		lastErr = err
+		if attempt+1 < attempts {
+			logger.Warn("LDAP: transient failure, retrying",
+				"attempt", attempt+1,
+				"attempts", attempts,
+				"backoff", backoff,
+				"error", err)
+		}
+	}
+	return Identity{}, lastErr
+}
+
+// isTransientLDAPError reports whether retrying the operation can succeed. A
+// missing entry, a wrong password, or a reused connection that the server
+// closed all need a different answer from the caller, not another attempt.
+func isTransientLDAPError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrNotFound) ||
+		errors.Is(err, ErrInvalidCredentials) ||
+		errors.Is(err, ErrTooManyMatches) ||
+		errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+
+	var ldapErr *ldap.Error
+	if errors.As(err, &ldapErr) {
+		switch ldapErr.ResultCode {
+		case ldap.ErrorNetwork,
+			ldap.LDAPResultServerDown,
+			ldap.LDAPResultBusy,
+			ldap.LDAPResultUnavailable,
+			ldap.LDAPResultTimeout,
+			ldap.LDAPResultConnectError:
+			return true
+		}
+	}
+
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 func (d *ldapDirectory) addressFilter(address string) string {
