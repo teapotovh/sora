@@ -13,6 +13,7 @@ import (
 	"github.com/go-ldap/ldap/v3"
 	"github.com/migadu/sora/config"
 	"github.com/migadu/sora/logger"
+	"github.com/migadu/sora/pkg/retry"
 )
 
 type ldapDirectory struct {
@@ -219,30 +220,31 @@ func (d *ldapDirectory) withRetry(ctx context.Context, op func() (Identity, erro
 	if attempts < 1 {
 		attempts = 1
 	}
-	backoff := d.retryBackoff
-	if backoff <= 0 {
-		backoff = time.Millisecond
+	initialBackoff := d.retryBackoff
+	if initialBackoff <= 0 {
+		initialBackoff = time.Millisecond
 	}
 	maxBackoff := d.retryBackoffMax
-	if maxBackoff < backoff {
-		maxBackoff = backoff
+	if maxBackoff < initialBackoff {
+		maxBackoff = initialBackoff
 	}
+	backoff := retry.ExponentialBackoff(retry.BackoffConfig{
+		InitialInterval: initialBackoff,
+		MaxInterval:     maxBackoff,
+		Multiplier:      2.0,
+		Jitter:          true,
+	})
 
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
-			timer := time.NewTimer(backoff)
+			delay := backoff(attempt)
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
 				return Identity{}, ctx.Err()
 			case <-timer.C:
-			}
-			if backoff < maxBackoff {
-				backoff *= 2
-				if backoff > maxBackoff {
-					backoff = maxBackoff
-				}
 			}
 		}
 
@@ -262,7 +264,7 @@ func (d *ldapDirectory) withRetry(ctx context.Context, op func() (Identity, erro
 			logger.Warn("LDAP: transient failure, retrying",
 				"attempt", attempt+1,
 				"attempts", attempts,
-				"backoff", backoff,
+				"backoff", backoff(attempt+1),
 				"error", err)
 		}
 	}
