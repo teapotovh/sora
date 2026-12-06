@@ -213,11 +213,9 @@ func resolveGrantee(ctx context.Context, q aclQuerier, mb aclMailbox, identifier
 	var id int64
 	var primary, primaryDomain string
 	err = q.QueryRow(ctx, `
-		SELECT c.account_id, p.address, p.domain
-		FROM credentials c
-		JOIN accounts a ON a.id = c.account_id AND a.deleted_at IS NULL
-		JOIN credentials p ON p.account_id = c.account_id AND p.primary_identity = TRUE
-		WHERE LOWER(c.address) = LOWER($1)
+		SELECT a.id, a.primary_address, SPLIT_PART(a.primary_address, '@', 2)
+		FROM accounts a
+		WHERE LOWER(a.primary_address) = LOWER($1) AND a.deleted_at IS NULL
 	`, identifier).Scan(&id, &primary, &primaryDomain)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, "", fmt.Errorf("%w: user %s not found", consts.ErrUserNotFound, identifier)
@@ -252,7 +250,7 @@ func aclTargetFor(ctx context.Context, tx pgx.Tx, mailboxID int64, identifier st
 	query, args := `SELECT id, rights FROM mailbox_acls WHERE mailbox_id = $1 AND identifier = 'anyone'`, []any{mailboxID}
 	if identifier != AnyoneIdentifier {
 		var id int64
-		err := tx.QueryRow(ctx, `SELECT account_id FROM credentials WHERE LOWER(address) = LOWER($1)`, identifier).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE LOWER(primary_address) = LOWER($1)`, identifier).Scan(&id)
 		switch {
 		case err == nil:
 			target.accountID = &id
@@ -411,11 +409,11 @@ func grantInTx(ctx context.Context, tx pgx.Tx, mb aclMailbox, mailboxID int64, i
 	// under the primary address, so the label is never seen.
 	if _, err := tx.Exec(ctx, `
 		UPDATE mailbox_acls a SET updated_at = now(), identifier = CASE
-			WHEN EXISTS (SELECT 1 FROM mailbox_acls b WHERE b.mailbox_id = $1 AND b.identifier = p.address)
-			THEN a.identifier || '#' || a.id ELSE p.address END
-		FROM credentials p
+			WHEN EXISTS (SELECT 1 FROM mailbox_acls b WHERE b.mailbox_id = $1 AND b.identifier = p.primary_address)
+			THEN a.identifier || '#' || a.id ELSE p.primary_address END
+		FROM accounts p
 		WHERE a.mailbox_id = $1 AND a.identifier = $2 AND a.account_id IS DISTINCT FROM $3
-		  AND p.account_id = a.account_id AND p.primary_identity = TRUE
+		  AND p.id = a.account_id AND p.primary_address IS NOT NULL
 	`, mailboxID, canonical, accountID); err != nil {
 		return fmt.Errorf("failed to relabel ACL entry: %w", err)
 	}
@@ -514,7 +512,7 @@ func (db *Database) MailboxACLGrantability(ctx context.Context, mailboxID int64,
 	}
 	var isOwner bool
 	if err := pool.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM credentials WHERE account_id = $1 AND LOWER(address) = LOWER($2))
+		SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND LOWER(primary_address) = LOWER($2))
 	`, mb.ownerAccountID, identifier).Scan(&isOwner); err != nil {
 		return ACLGrantNone, fmt.Errorf("failed to check mailbox owner: %w", err)
 	}
@@ -542,12 +540,12 @@ func (db *Database) MailboxACLGrantability(ctx context.Context, mailboxID int64,
 // mailbox owner with every right, which it holds whatever a stored row says.
 func (db *Database) GetMailboxACLs(ctx context.Context, mailboxID int64) ([]ACLEntry, error) {
 	rows, err := db.GetReadPoolWithContext(ctx).Query(ctx, `
-		SELECT a.mailbox_id, a.account_id, COALESCE(p.address, a.identifier),
+		SELECT a.mailbox_id, a.account_id, COALESCE(p.primary_address, a.identifier),
 			CASE WHEN a.account_id = m.account_id THEN $2 ELSE a.rights END,
 			a.created_at, a.updated_at
 		FROM mailbox_acls a
 		JOIN mailboxes m ON m.id = a.mailbox_id
-		LEFT JOIN credentials p ON p.account_id = a.account_id AND p.primary_identity = TRUE
+		LEFT JOIN accounts p ON p.id = a.account_id
 		WHERE a.mailbox_id = $1
 		ORDER BY 3, a.id
 	`, mailboxID, AllACLRights)
@@ -669,9 +667,9 @@ func (db *Database) GetUserMailboxRights(ctx context.Context, mailboxID, account
 	if ownerDomain != nil {
 		var userDomain string
 		derr := db.GetReadPoolWithContext(ctx).QueryRow(ctx, `
-			SELECT SPLIT_PART(address, '@', 2)
-			FROM credentials
-			WHERE account_id = $1 AND primary_identity = TRUE
+			SELECT SPLIT_PART(primary_address, '@', 2)
+			FROM accounts
+			WHERE id = $1 AND primary_address IS NOT NULL
 		`, accountID).Scan(&userDomain)
 		if derr != nil && derr != pgx.ErrNoRows {
 			return "", fmt.Errorf("failed to get user domain: %w", derr)
