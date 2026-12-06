@@ -1992,6 +1992,7 @@ type LDAPConfig struct {
 	BindPassword          string `toml:"bind_password"`
 	BaseDN                string `toml:"base_dn"`
 	UserFilter            string `toml:"user_filter"`
+	RecipientFilter       string `toml:"recipient_filter"`
 	IDAttribute           string `toml:"id_attribute"`
 	MailAttribute         string `toml:"mail_attribute"`
 	AliasAttribute        string `toml:"alias_attribute"`
@@ -2266,13 +2267,14 @@ func NewDefaultConfig() Config {
 			Path: DefaultAuthCachePath,
 		},
 		LDAP: LDAPConfig{
-			UserFilter:     "(|(mail=%s)(mailAlternateAddress=%s))",
-			IDAttribute:    "entryuuid",
-			MailAttribute:  "mail",
-			AliasAttribute: "mailAlternateAddress",
-			QuotaAttribute: "mailQuota",
-			Connections:    8,
-			Timeout:        "5s",
+			UserFilter:      "(|(mail=%s)(mailAlternateAddress=%s))",
+			RecipientFilter: "(mail=%s)",
+			IDAttribute:     "entryuuid",
+			MailAttribute:   "mail",
+			AliasAttribute:  "mailAlternateAddress",
+			QuotaAttribute:  "mailQuota",
+			Connections:     8,
+			Timeout:         "5s",
 		},
 		Metadata: MetadataConfig{
 			MaxEntrySize:         65536,   // 64KB per entry

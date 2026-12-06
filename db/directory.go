@@ -46,7 +46,7 @@ func (db *Database) LookupAddress(ctx context.Context, address string) (int64, e
 		return 0, errors.New("ldap directory is not configured")
 	}
 
-	identity, err := db.directory.Lookup(ctx, address)
+	identity, err := db.directory.LookupRecipient(ctx, address)
 	if err != nil {
 		return 0, mapDirectoryError(err)
 	}
@@ -59,7 +59,7 @@ func (db *Database) ResolveAddress(ctx context.Context, address string) (directo
 	if db.directory == nil {
 		return directory.Identity{}, errors.New("ldap directory is not configured")
 	}
-	identity, err := db.directory.Lookup(ctx, address)
+	identity, err := db.directory.LookupRecipient(ctx, address)
 	if err != nil {
 		return directory.Identity{}, mapDirectoryError(err)
 	}

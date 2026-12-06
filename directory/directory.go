@@ -41,6 +41,8 @@ type Directory interface {
 	Authenticate(ctx context.Context, address, password string) (Identity, error)
 	// Lookup resolves address without checking a password.
 	Lookup(ctx context.Context, address string) (Identity, error)
+	// LookupRecipient resolves a delivery recipient without checking a password.
+	LookupRecipient(ctx context.Context, address string) (Identity, error)
 	// LookupByID resolves an external ID without checking a password.
 	LookupByID(ctx context.Context, externalID string) (Identity, error)
 	// Close releases pooled connections.

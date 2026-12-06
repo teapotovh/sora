@@ -33,6 +33,12 @@ func NewLDAP(cfg config.LDAPConfig) (Directory, error) {
 	if cfg.UserFilter == "" || !strings.Contains(cfg.UserFilter, "%s") {
 		return nil, errors.New("ldap: user_filter must contain %s")
 	}
+	if cfg.RecipientFilter == "" {
+		cfg.RecipientFilter = "(mail=%s)"
+	}
+	if !strings.Contains(cfg.RecipientFilter, "%s") {
+		return nil, errors.New("ldap: recipient_filter must contain %s")
+	}
 	if cfg.IDAttribute == "" {
 		cfg.IDAttribute = "entryuuid"
 	}
@@ -148,6 +154,10 @@ func (d *ldapDirectory) Lookup(ctx context.Context, address string) (Identity, e
 	return d.lookup(ctx, d.addressFilter(address))
 }
 
+func (d *ldapDirectory) LookupRecipient(ctx context.Context, address string) (Identity, error) {
+	return d.lookup(ctx, d.recipientAddressFilter(address))
+}
+
 func (d *ldapDirectory) LookupByID(ctx context.Context, externalID string) (Identity, error) {
 	filter := fmt.Sprintf("(%s=%s)", d.cfg.IDAttribute, ldap.EscapeFilter(externalID))
 	return d.lookup(ctx, filter)
@@ -185,6 +195,10 @@ func (d *ldapDirectory) Authenticate(ctx context.Context, address, password stri
 
 func (d *ldapDirectory) addressFilter(address string) string {
 	return strings.ReplaceAll(d.cfg.UserFilter, "%s", ldap.EscapeFilter(address))
+}
+
+func (d *ldapDirectory) recipientAddressFilter(address string) string {
+	return strings.ReplaceAll(d.cfg.RecipientFilter, "%s", ldap.EscapeFilter(address))
 }
 
 func (d *ldapDirectory) lookup(ctx context.Context, filter string) (Identity, error) {
