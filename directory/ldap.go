@@ -158,22 +158,16 @@ func (d *ldapDirectory) closeConn(conn *ldap.Conn) {
 }
 
 func (d *ldapDirectory) Lookup(ctx context.Context, address string) (Identity, error) {
-	return d.withRetry(ctx, func() (Identity, error) {
-		return d.lookup(ctx, d.addressFilter(address))
-	})
+	return d.lookup(ctx, d.addressFilter(address))
 }
 
 func (d *ldapDirectory) LookupRecipient(ctx context.Context, address string) (Identity, error) {
-	return d.withRetry(ctx, func() (Identity, error) {
-		return d.lookup(ctx, d.recipientAddressFilter(address))
-	})
+	return d.lookup(ctx, d.recipientAddressFilter(address))
 }
 
 func (d *ldapDirectory) LookupByID(ctx context.Context, externalID string) (Identity, error) {
 	filter := fmt.Sprintf("(%s=%s)", d.cfg.IDAttribute, ldap.EscapeFilter(externalID))
-	return d.withRetry(ctx, func() (Identity, error) {
-		return d.lookup(ctx, filter)
-	})
+	return d.lookup(ctx, filter)
 }
 
 func (d *ldapDirectory) Authenticate(ctx context.Context, address, password string) (Identity, error) {
@@ -211,10 +205,12 @@ func (d *ldapDirectory) authenticate(ctx context.Context, address, password stri
 	return identity, nil
 }
 
-// withRetry runs an LDAP operation until it succeeds, the error is a verdict
+// withRetry runs an authentication until it succeeds, the error is a verdict
 // on the caller rather than a failure of the directory, or the context ends.
 // It retries only transient failures, such as a DNS timeout or a reset
-// connection, with exponential backoff.
+// connection, with exponential backoff. Lookups are not wrapped: the database
+// layer that resolves an address for delivery or import already retries them,
+// and nesting the two would multiply the attempts.
 func (d *ldapDirectory) withRetry(ctx context.Context, op func() (Identity, error)) (Identity, error) {
 	attempts := d.retries + 1
 	if attempts < 1 {
