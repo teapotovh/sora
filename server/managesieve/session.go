@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -405,34 +406,42 @@ func (s *ManageSieveSession) AuthenticatePlain(ctx context.Context, authzID, aut
 		}
 
 		address, err := server.NewAddress(authnID)
+		usernameOnly := false
+		loginAddress := authnID
 		if err != nil {
-			s.WarnLog("invalid address format", "error", err)
-			// A failed login like any other: recorded, counted and answered exactly
-			// like a wrong password. A master SASL self-login (authorization
-			// identity = authentication identity = a non-address master SASL
-			// username) falls through to here with any password but the master
-			// SASL one, which the master SASL block above answers with
-			// errAuthFailed, so a different reply or count here confirms a guessed
-			// master SASL password. It holds for every username, or the reply
-			// would single out the master SASL one.
-			if s.server.authLimiter != nil {
-				server.RecordAuthAttemptKeys(ctx, s.server.authLimiter, netConn, proxyInfo, authKeys, false)
+			if strings.Contains(authnID, "@") {
+				s.WarnLog("invalid address format", "error", err)
+				// A failed login like any other: recorded, counted and answered exactly
+				// like a wrong password. A master SASL self-login (authorization
+				// identity = authentication identity = a non-address master SASL
+				// username) falls through to here with any password but the master
+				// SASL one, which the master SASL block above answers with
+				// errAuthFailed, so a different reply or count here confirms a guessed
+				// master SASL password. It holds for every username, or the reply
+				// would single out the master SASL one.
+				if s.server.authLimiter != nil {
+					server.RecordAuthAttemptKeys(ctx, s.server.authLimiter, netConn, proxyInfo, authKeys, false)
+				}
+				return errAuthFailed
 			}
-			return errAuthFailed
+			usernameOnly = true
+			s.DebugLog("username-only login", "username", authnID)
+		} else {
+			loginAddress = address.BaseAddress()
 		}
 
-		s.DebugLog("authentication attempt", "address", address.FullAddress())
+		s.DebugLog("authentication attempt", "address", loginAddress)
 
 		// Its result is logged here, once, with the session's fields.
 		var reason string
-		accountID, method, reason, err = s.server.Authenticate(ctx, address.BaseAddress(), password)
+		accountID, method, reason, err = s.server.Authenticate(ctx, loginAddress, password)
 		if err != nil {
 			if authUnavailable(err) {
 				outcome = "unavailable"
-				s.WarnLog("authentication unavailable", "address", address.BaseAddress(), "reason", reason, "method", method, "error", err)
+				s.WarnLog("authentication unavailable", "address", loginAddress, "reason", reason, "method", method, "error", err)
 				return errTryLater
 			}
-			s.InfoLog("authentication failed", "address", address.BaseAddress(), "reason", reason, "cached", false, "method", method)
+			s.InfoLog("authentication failed", "address", loginAddress, "reason", reason, "cached", false, "method", method)
 			if masterForm {
 				// Kept for the operator debugging a client with the wrong master password.
 				s.WarnLog("master username authentication failed (invalid master password)")
@@ -452,7 +461,7 @@ func (s *ManageSieveSession) AuthenticatePlain(ctx context.Context, authzID, aut
 		// username. Not recorded as a failure: the credentials were right.
 		if authzID != "" && authzID != authnID {
 			outcome = ""
-			s.InfoLog("authorization failed", "address", address.BaseAddress(), "authzid", authzID, "method", method)
+			s.InfoLog("authorization failed", "address", loginAddress, "authzid", authzID, "method", method)
 			return &managesieveserver.Error{Message: msieve.Quote("Proxy authentication requires master credentials")}
 		}
 
@@ -460,6 +469,15 @@ func (s *ManageSieveSession) AuthenticatePlain(ctx context.Context, authzID, aut
 		// form with the account's own password too (#949): clearing the suffix's key it
 		// would clear the failed guesses at the master password.
 		server.RecordAuthAttemptKeys(ctx, s.server.authLimiter, netConn, proxyInfo, server.AuthSuccessRateLimitKeys(authnID, false), true)
+
+		if usernameOnly {
+			primaryAddr, primErr := s.server.rdb.GetPrimaryEmailForAccountWithRetry(ctx, accountID)
+			if primErr != nil {
+				s.WarnLog("failed to get primary email", "address", loginAddress, "error", primErr)
+				return errTryLater
+			}
+			address = primaryAddr
+		}
 
 		targetAddress = &address
 	}
@@ -565,15 +583,23 @@ func (s *ManageSieveSession) Login(ctx context.Context, username, password strin
 	}
 
 	address, err := server.NewAddress(username)
+	usernameOnly := false
+	loginAddress := username
 	if err != nil {
-		s.DebugLog("invalid address", "error", err)
-		// A failed login like any other: recorded, counted and answered exactly
-		// like a wrong password, as in AuthenticatePlain.
-		if s.server.authLimiter != nil {
-			server.RecordAuthAttemptKeys(ctx, s.server.authLimiter, netConn, proxyInfo, authKeys, false)
+		if strings.Contains(username, "@") {
+			s.DebugLog("invalid address", "error", err)
+			// A failed login like any other: recorded, counted and answered exactly
+			// like a wrong password, as in AuthenticatePlain.
+			if s.server.authLimiter != nil {
+				server.RecordAuthAttemptKeys(ctx, s.server.authLimiter, netConn, proxyInfo, authKeys, false)
+			}
+			metrics.AuthenticationAttempts.WithLabelValues("managesieve", s.server.name, s.server.hostname, "failure").Inc()
+			return errAuthFailed
 		}
-		metrics.AuthenticationAttempts.WithLabelValues("managesieve", s.server.name, s.server.hostname, "failure").Inc()
-		return errAuthFailed
+		usernameOnly = true
+		s.DebugLog("username-only login", "username", username)
+	} else {
+		loginAddress = address.BaseAddress()
 	}
 
 	authSuccess := false
@@ -584,7 +610,7 @@ func (s *ManageSieveSession) Login(ctx context.Context, username, password strin
 	// by regular authentication below exactly as under any other suffix (see
 	// AuthenticatePlain, #801, #949). Its failure is recorded under authKeys, the
 	// suffix's key among them; its success clears only the account's key.
-	masterForm := len(s.server.masterUsername) > 0 && address.HasSuffix() && server.CheckMasterCredential(address.Suffix(), s.server.masterUsername)
+	masterForm := !usernameOnly && len(s.server.masterUsername) > 0 && address.HasSuffix() && server.CheckMasterCredential(address.Suffix(), s.server.masterUsername)
 	if masterForm && len(s.server.masterPassword) > 0 && server.CheckMasterCredential(password, s.server.masterPassword) {
 		// Every refusal of the correct master password below costs what a wrong one
 		// costs (refuseLikeWrongPassword, see AuthenticatePlain). No limiter: the helper
@@ -631,14 +657,14 @@ func (s *ManageSieveSession) Login(ctx context.Context, username, password strin
 	// here, once, with the session's fields.
 	if !authSuccess {
 		var reason string
-		accountID, method, reason, err = s.server.Authenticate(ctx, address.BaseAddress(), password)
+		accountID, method, reason, err = s.server.Authenticate(ctx, loginAddress, password)
 		if err != nil {
 			if authUnavailable(err) {
-				s.WarnLog("authentication unavailable", "address", address.BaseAddress(), "reason", reason, "method", method, "error", err)
+				s.WarnLog("authentication unavailable", "address", loginAddress, "reason", reason, "method", method, "error", err)
 				metrics.AuthenticationAttempts.WithLabelValues("managesieve", s.server.name, s.server.hostname, "unavailable").Inc()
 				return errTryLater
 			}
-			s.InfoLog("authentication failed", "address", address.BaseAddress(), "reason", reason, "cached", false, "method", method)
+			s.InfoLog("authentication failed", "address", loginAddress, "reason", reason, "cached", false, "method", method)
 			if masterForm {
 				// Kept for the operator debugging a client with the wrong master password.
 				s.WarnLog("master username authentication failed (invalid master password)")
@@ -656,6 +682,15 @@ func (s *ManageSieveSession) Login(ctx context.Context, username, password strin
 	// its key, or it would clear the failed guesses at the master password.
 	server.RecordAuthAttemptKeys(ctx, s.server.authLimiter, netConn, proxyInfo,
 		server.AuthSuccessRateLimitKeys(username, server.IsMasterUsernameLogin(username, password, s.server.masterUsername, s.server.masterPassword)), true)
+
+	if usernameOnly {
+		primaryAddr, primErr := s.server.rdb.GetPrimaryEmailForAccountWithRetry(ctx, accountID)
+		if primErr != nil {
+			s.WarnLog("failed to get primary email", "address", loginAddress, "error", primErr)
+			return errTryLater
+		}
+		address = primaryAddr
+	}
 
 	return s.completeAuthentication(ctx, address, accountID, method, start)
 }
