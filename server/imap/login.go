@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/migadu/go-imap"
@@ -198,24 +199,36 @@ func (s *IMAPSession) login(ctx context.Context, address, password, authzid stri
 		return authFailedError()
 	}
 
-	// Parse address with potential suffix (master username or remotelookup token)
+	// Parse the login name. A full address is the normal form. A bare name is
+	// resolved by the directory as a username, and the account's primary address
+	// replaces it after authentication.
 	addressParsed, err := server.NewAddress(address)
+	usernameOnly := false
 	if err != nil {
-		s.DebugLog("failed to parse address", "error", err)
-		// Track invalid address format as client error
-		metrics.ProtocolErrors.WithLabelValues("imap", "LOGIN", "invalid_address", "client_error").Inc()
-		// A failed login like any other: recorded, counted and answered exactly
-		// like a wrong password. A master SASL self-login (authorization identity
-		// = authentication identity = a non-address master SASL username) falls
-		// through to here with any password but the master SASL one, which
-		// sasl.go section 2 answers with authFailedError(), so a different reply
-		// or count here confirms a guessed master SASL password. It holds for
-		// every username, or the reply would single out the master SASL one.
-		metrics.AuthenticationAttempts.WithLabelValues("imap", s.server.name, s.server.hostname, "failure").Inc()
-		if s.server.authLimiter != nil {
-			server.RecordAuthAttemptKeys(ctx, s.server.authLimiter, netConn, proxyInfo, authKeys, false)
+		if strings.Contains(address, "@") {
+			s.DebugLog("failed to parse address", "error", err)
+			// Track invalid address format as client error
+			metrics.ProtocolErrors.WithLabelValues("imap", "LOGIN", "invalid_address", "client_error").Inc()
+			// A failed login like any other: recorded, counted and answered exactly
+			// like a wrong password. A master SASL self-login (authorization identity
+			// = authentication identity = a non-address master SASL username) falls
+			// through to here with any password but the master SASL one, which
+			// sasl.go section 2 answers with authFailedError(), so a different reply
+			// or count here confirms a guessed master SASL password. It holds for
+			// every username, or the reply would single out the master SASL one.
+			metrics.AuthenticationAttempts.WithLabelValues("imap", s.server.name, s.server.hostname, "failure").Inc()
+			if s.server.authLimiter != nil {
+				server.RecordAuthAttemptKeys(ctx, s.server.authLimiter, netConn, proxyInfo, authKeys, false)
+			}
+			return authFailedError()
 		}
-		return authFailedError()
+		usernameOnly = true
+		s.DebugLog("username-only login", "username", address)
+	}
+
+	loginAddress := address
+	if !usernameOnly {
+		loginAddress = addressParsed.BaseAddress()
 	}
 
 	// The account the session is for, and how it was authenticated. Both branches
@@ -233,7 +246,7 @@ func (s *IMAPSession) login(ctx context.Context, address, password, authzid stri
 	// configured master username, the precondition for every other master-form attack.
 	// Its failure is recorded under authKeys, the suffix's key among them, so guesses
 	// at the master password stay metered; its success clears only the account's key.
-	masterForm := len(s.server.masterUsername) > 0 && addressParsed.HasSuffix() && server.CheckMasterCredential(addressParsed.Suffix(), s.server.masterUsername)
+	masterForm := !usernameOnly && len(s.server.masterUsername) > 0 && addressParsed.HasSuffix() && server.CheckMasterCredential(addressParsed.Suffix(), s.server.masterUsername)
 	if masterForm && len(s.server.masterPassword) > 0 && server.CheckMasterCredential(password, s.server.masterPassword) {
 		// Every refusal of the correct master password below costs what a wrong one
 		// costs (refuseLikeWrongPassword), or its response time confirms the guessed
@@ -286,12 +299,12 @@ func (s *IMAPSession) login(ctx context.Context, address, password, authzid stri
 		// the master username (a remotelookup token in proxy scenarios), or the master
 		// username without the master password, is ignored: the base address is checked.
 
-		s.DebugLog("authentication attempt", "address", addressParsed.BaseAddress())
+		s.DebugLog("authentication attempt", "address", loginAddress)
 
 		// Use base address (without +detail and without suffix) for authentication.
 		// Its result is logged here, once, with the session's fields.
 		var reason string
-		AccountID, method, reason, err = s.server.Authenticate(ctx, addressParsed.BaseAddress(), password)
+		AccountID, method, reason, err = s.server.Authenticate(ctx, loginAddress, password)
 		if err != nil {
 			// The database could not be asked, or the stored hash cannot be checked, so
 			// nothing is known about the credentials: a temporary failure (RFC 5530
@@ -300,7 +313,7 @@ func (s *IMAPSession) login(ctx context.Context, address, password, authzid stri
 			// before the context errors below: a lookup that ran into its timeout because
 			// the database hangs carries DeadlineExceeded too, and is not a shutdown.
 			if server.IsTemporaryAuthFailure(err) {
-				s.WarnLog("authentication unavailable", "address", addressParsed.BaseAddress(), "reason", reason, "method", method, "error", err)
+				s.WarnLog("authentication unavailable", "address", loginAddress, "reason", reason, "method", method, "error", err)
 				metrics.AuthenticationAttempts.WithLabelValues("imap", s.server.name, s.server.hostname, "unavailable").Inc()
 				return &imap.Error{
 					Type: imap.StatusResponseTypeNo,
@@ -320,7 +333,7 @@ func (s *IMAPSession) login(ctx context.Context, address, password, authzid stri
 				}
 			}
 
-			s.InfoLog("authentication failed", "address", addressParsed.BaseAddress(), "reason", reason, "cached", false, "method", method)
+			s.InfoLog("authentication failed", "address", loginAddress, "reason", reason, "cached", false, "method", method)
 			if masterForm {
 				// Kept for the operator debugging a client with the wrong master password.
 				s.WarnLog("master username authentication failed (invalid master password)")
@@ -347,7 +360,7 @@ func (s *IMAPSession) login(ctx context.Context, address, password, authzid stri
 	// password check, which confirmed the master SASL username. Not recorded as a
 	// failure: the credentials were right.
 	if authzid != "" && authzid != address {
-		s.InfoLog("authorization failed", "address", addressParsed.BaseAddress(), "authzid", authzid, "method", method)
+		s.InfoLog("authorization failed", "address", loginAddress, "authzid", authzid, "method", method)
 		return &imap.Error{
 			Type: imap.StatusResponseTypeNo,
 			Code: imap.ResponseCodeAuthorizationFailed,
@@ -357,14 +370,18 @@ func (s *IMAPSession) login(ctx context.Context, address, password, authzid stri
 
 	// Ensure the default mailboxes (INBOX/Sent/Drafts/Archive/Junk/Trash, consts.DefaultMailboxes) exist
 	if err := s.createDefaultMailboxes(ctx, AccountID); err != nil {
-		return s.loginSetupError("failed to create default mailboxes", addressParsed.BaseAddress(), method, err)
+		return s.loginSetupError("failed to create default mailboxes", loginAddress, method, err)
 	}
 
 	// Get primary email address for this account
 	// User.Address should always be the primary address (not the login address with +alias)
 	primaryAddr, err := s.server.rdb.GetPrimaryEmailForAccountWithRetry(ctx, AccountID)
 	if err != nil {
-		return s.loginSetupError("failed to get primary email", addressParsed.BaseAddress(), method, err)
+		return s.loginSetupError("failed to get primary email", loginAddress, method, err)
+	}
+
+	if usernameOnly {
+		addressParsed = primaryAddr
 	}
 
 	// Record successful authentication. Only a master login clears the suffix's key;
