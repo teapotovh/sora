@@ -43,8 +43,8 @@ func TestS3Importer_AccountLookupErrors(t *testing.T) {
 			if !errors.Is(err, consts.ErrUserNotFound) {
 				t.Fatalf("error = %v, want an error wrapping %v", err, consts.ErrUserNotFound)
 			}
-			if msg := err.Error(); !strings.Contains(msg, "account not found") || !strings.Contains(msg, "sora-admin accounts create --email "+email) {
-				t.Errorf("error = %q, want it to say the account was not found, with the hint to create it", msg)
+			if msg := err.Error(); !strings.Contains(msg, "account not found") || !strings.Contains(msg, "Check that the address exists in the LDAP directory") {
+				t.Errorf("error = %q, want it to say the account was not found, with the hint to check the directory", msg)
 			}
 		})
 	}

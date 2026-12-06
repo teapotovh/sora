@@ -9,11 +9,13 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/migadu/sora/config"
 	"github.com/migadu/sora/db"
+	"github.com/migadu/sora/directory"
 	"github.com/migadu/sora/helpers"
 	"github.com/migadu/sora/logger"
 	"github.com/migadu/sora/pkg/resilient"
@@ -46,6 +48,9 @@ type AdminConfig struct {
 	HTTPAPIKey                string                       `toml:"-"`      // Admin API key, from [admin_cli] api_key
 	HTTPAPIInsecureSkipVerify bool                         `toml:"-"`      // From [admin_cli] insecure_skip_verify. Default: auto (loopback addr -> skip; remote -> verify).
 	Relay                     config.RelayConfig           `toml:"relay"`
+	// LDAP is the identity source. Admin commands resolve addresses through it, so
+	// imports and mailbox operations create mail tenants from LDAP on first use.
+	LDAP config.LDAPConfig `toml:"ldap"`
 	// Sieve is read so scripts stored by the admin tools (sieve put, import-maildir
 	// --sieve-path) are validated against the same extension set delivery compiles with.
 	Sieve config.SieveConfig `toml:"sieve"`
@@ -83,7 +88,46 @@ func (c *AdminConfig) GetImportMessageLimit() int64 {
 // newAdminDatabase creates a resilient database for admin CLI operations.
 // It skips read replicas since CLI tools are short-lived and don't benefit from read/write separation.
 func newAdminDatabase(ctx context.Context, cfg *config.DatabaseConfig) (*resilient.ResilientDatabase, error) {
-	return resilient.NewResilientDatabaseWithOptions(ctx, cfg, false, false, true)
+	rdb, err := resilient.NewResilientDatabaseWithOptions(ctx, cfg, false, false, true)
+	if err != nil {
+		return nil, err
+	}
+
+	dir, err := adminDirectory()
+	if err != nil {
+		rdb.Close()
+		return nil, fmt.Errorf("initialize LDAP directory: %w", err)
+	}
+	if dir != nil {
+		rdb.SetDirectory(dir)
+	}
+	return rdb, nil
+}
+
+// adminDirectory returns the LDAP directory shared by every admin database
+// handle. It is opened once and reused, so a command that opens several
+// databases keeps one connection pool.
+var (
+	adminDirOnce sync.Once
+	adminDir     directory.Directory
+	adminDirErr  error
+)
+
+func adminDirectory() (directory.Directory, error) {
+	adminDirOnce.Do(func() {
+		if !globalConfig.LDAP.Enabled {
+			return
+		}
+		adminDir, adminDirErr = directory.NewLDAP(globalConfig.LDAP)
+	})
+	return adminDir, adminDirErr
+}
+
+// closeAdminDirectory closes the LDAP pool opened by adminDirectory.
+func closeAdminDirectory() {
+	if adminDir != nil {
+		adminDir.Close()
+	}
 }
 
 // createHTTPAPIClient creates an HTTP client for calling the HTTP API
@@ -160,6 +204,7 @@ func loadAdminConfig(configPath string, cfg *AdminConfig) error {
 	cfg.HTTPAPIAddr = fullCfg.AdminCLI.Addr
 	cfg.HTTPAPIKey = fullCfg.AdminCLI.APIKey
 	cfg.Relay = fullCfg.Relay
+	cfg.LDAP = fullCfg.LDAP
 	cfg.Sieve = fullCfg.Sieve
 
 	// Default: verify the Admin API server's TLS certificate. Skip verification
@@ -301,6 +346,9 @@ func main() {
 	}
 	if !loaded {
 		newArgs = helpArgs(newArgs)
+	}
+	if loaded {
+		defer closeAdminDirectory()
 	}
 
 	// Replace os.Args with filtered args (without --config)

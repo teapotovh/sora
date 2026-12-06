@@ -114,10 +114,10 @@ func TestImportAccountLookupErrors(t *testing.T) {
 					t.Errorf("error = %v, want an error wrapping %v", runErr, lookup.want)
 				}
 				msg := runErr.Error()
-				hint := "sora-admin accounts create --email " + email
+				hint := "Check that the address exists in the LDAP directory"
 				if lookup.missing {
 					if !strings.Contains(msg, "account not found") || !strings.Contains(msg, hint) {
-						t.Errorf("error = %q, want it to say the account was not found, with the hint to create it (%q)", msg, hint)
+						t.Errorf("error = %q, want it to say the account was not found, with the hint to check the directory (%q)", msg, hint)
 					}
 				} else {
 					if strings.Contains(msg, "account not found") || strings.Contains(msg, "accounts create") {

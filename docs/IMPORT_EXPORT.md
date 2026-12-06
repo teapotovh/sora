@@ -59,11 +59,11 @@ running Sora server, and they can run while servers are running.
 
 ## 2. Before you import
 
-- **The account must exist.** Create it first with `sora-admin accounts create`, with its
-  aliases. The importer looks the account up by `--email` and stops if it is missing, also in a
-  dry run.
+- **The account must exist in the directory.** The importer resolves `--email` through LDAP,
+  the same way the server authenticates a login, and creates the mail tenant on first use.
+  An address that LDAP does not return stops the import, also in a dry run.
 - **Use the primary address for `--email`.** Bodies are stored in S3 under the domain and local
-  part of the address you pass (`domain/localpart/hash`), whichever credential of the account it
+  part of the address you pass (`domain/localpart/hash`), whichever address of the account it
   is. Sora keeps that key on each message row, so another address works, but tools that build
   keys from an address, such as `verify hash`, then need that same address.
 - **Run it where the maildir is.** The importer reads the files directly and writes its cache,

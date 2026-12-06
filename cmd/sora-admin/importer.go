@@ -574,7 +574,7 @@ func (i *Importer) Run() (err error) {
 // lookup that failed, for an account that may well exist.
 func accountLookupError(email string, err error) error {
 	if errors.Is(err, consts.ErrUserNotFound) {
-		return fmt.Errorf("account not found for %s: %w\nHint: Create the account first using: sora-admin accounts create --email %s --password <password>", email, err, email)
+		return fmt.Errorf("account not found for %s: %w\nHint: Check that the address exists in the LDAP directory", email, err)
 	}
 	return fmt.Errorf("failed to look up account %s: %w", email, err)
 }
