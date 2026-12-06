@@ -1989,7 +1989,7 @@ type LDAPConfig struct {
 	StartTLS              bool   `toml:"starttls"`
 	TLSInsecureSkipVerify bool   `toml:"tls_insecure_skip_verify"`
 	BindDN                string `toml:"bind_dn"`
-	BindPassword          string `toml:"bind_password"`
+	BindPassword          string `toml:"bind_password" secret:"true"`
 	BaseDN                string `toml:"base_dn"`
 	UserFilter            string `toml:"user_filter"`
 	RecipientFilter       string `toml:"recipient_filter"`
