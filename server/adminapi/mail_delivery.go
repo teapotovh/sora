@@ -334,6 +334,7 @@ func (s *Server) deliverToRecipient(ctx context.Context, req *DeliverMailRequest
 		RedirectRateWindow: s.redirectRateWindow,
 		MaxRedirectHops:    s.maxRedirectHops,
 		SieveExtensions:    s.sieveExtensions,
+		DefaultSieveScript: s.defaultSieveScript,
 	}
 
 	deliveryCtx.SieveExecutor = sieveExecutor

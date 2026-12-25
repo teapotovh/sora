@@ -895,6 +895,12 @@ default_storage_quota = ""       # Limit of a new account, e.g. "10gb" (b, kb, m
 #
 enabled_extensions = []
 #
+# Optional path to a Sieve script that replaces the built-in default script run
+# before every user's active script on both LMTP and Admin API delivery. Empty
+# uses the built-in script. The file must compile with enabled_extensions or Sora
+# refuses to start.
+# default_script_file = "/etc/sora/default.sieve"
+#
 # To enable header editing (allows users to modify message headers via SIEVE):
 # enabled_extensions = ["fileinto", "vacation", "envelope", "imap4flags", "variables", "relational", "copy", "regex", "date", "index", "editheader", "mailbox", "subaddress", "encoded-character", "comparator-i;octet", "comparator-i;ascii-casemap", "comparator-i;ascii-numeric", "comparator-i;unicode-casemap", "body", "mime", "foreverypart", "extracttext", "reject", "ereject"]
 

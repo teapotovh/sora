@@ -106,6 +106,7 @@ type serverDependencies struct {
 	// instance_heartbeats.instance_id. Internal; never appears on the wire to a client.
 	instanceID            string
 	ftsRetention          time.Duration
+	defaultSieveScript    string
 	config                config.Config
 	serverManager         *serverManager
 	connectionTrackers    map[string]*server.ConnectionTracker // protocol -> tracker (for admin API kick)
@@ -625,9 +626,20 @@ func initializeServices(ctx context.Context, cfg config.Config, errorHandler *er
 	databaseUser := cfg.DatabaseUser() // the first server that queries the database
 	s3Needed := cfg.NeedsS3()
 
+	defaultSieveScript, defaultScriptErr := delivery.LoadDefaultSieveScript(cfg.Sieve.DefaultScriptFile)
+	if defaultScriptErr != nil {
+		errorHandler.ValidationError("sieve.default_script_file", defaultScriptErr)
+		os.Exit(errorHandler.WaitForExit())
+	}
+	if _, err := sieveengine.CompileScript(defaultSieveScript, sieveengine.EffectiveExtensions(cfg.Sieve.EnabledExtensions)); err != nil {
+		errorHandler.ValidationError("sieve.default_script_file", fmt.Errorf("default Sieve script does not compile: %w", err))
+		os.Exit(errorHandler.WaitForExit())
+	}
+
 	deps := &serverDependencies{
 		hostname:           hostname,
 		instanceID:         instanceID,
+		defaultSieveScript: defaultSieveScript,
 		config:             cfg,
 		serverManager:      &serverManager{}, // Initialize server manager for coordinated shutdown
 		connectionTrackers: make(map[string]*server.ConnectionTracker),
@@ -1669,6 +1681,7 @@ func buildLMTPServerOptions(deps *serverDependencies, serverConfig config.Server
 		MaxMessageSize:          maxMessageSize,
 		FTSRetention:            deps.ftsRetention,
 		SieveExtensions:         deps.config.Sieve.EnabledExtensions,
+		DefaultSieveScript:      deps.defaultSieveScript,
 		InsecureAuth:            serverConfig.InsecureAuth || !serverConfig.TLS, // Default true when TLS not enabled (LMTP behind trusted network)
 		RedirectRateLimit:       serverConfig.GetRedirectRateLimit(),
 		RedirectRateWindow:      redirectRateWindow,
@@ -2539,6 +2552,7 @@ func buildAdminAPIServerOptions(deps *serverDependencies, serverConfig config.Se
 		RedirectRateWindow: redirectRateWindow,
 		MaxRedirectHops:    serverConfig.GetMaxRedirectHops(),
 		SieveExtensions:    deps.config.Sieve.EnabledExtensions,
+		DefaultSieveScript: deps.defaultSieveScript,
 		SharedMailboxes:    deps.config.SharedMailboxes,
 		Quota:              deps.config.Quota,
 		// Incoming PROXY headers, accepted only from trusted_networks.

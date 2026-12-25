@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -30,6 +31,23 @@ import (
 //
 //go:embed default.sieve
 var DefaultSieveScript string
+
+// LoadDefaultSieveScript returns the operator's default Sieve script when path is
+// set, or the built-in script otherwise. The caller compiles the result with the
+// server's enabled Sieve extensions at startup.
+func LoadDefaultSieveScript(path string) (string, error) {
+	if path == "" {
+		return DefaultSieveScript, nil
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("failed to read default Sieve script %q: %w", path, err)
+	}
+	if !helpers.TextStorable(string(content)) {
+		return "", fmt.Errorf("default Sieve script %q is not valid UTF-8 or contains a NUL byte", path)
+	}
+	return string(content), nil
+}
 
 // defaultJunkIndex returns the position in the default script's result of its spam
 // filing, the plain fileinto "Junk" of default.sieve, or -1 if it has none. The
@@ -192,6 +210,16 @@ type StandardSieveExecutor struct {
 	// default set. Both ingress paths must compile with the same set or one user
 	// script behaves differently per path.
 	SieveExtensions []string
+	// DefaultSieveScript is the operator's default script from [sieve]
+	// default_script_file. Empty uses the built-in script.
+	DefaultSieveScript string
+}
+
+func (s *StandardSieveExecutor) defaultSieveScript() string {
+	if s.DefaultSieveScript != "" {
+		return s.DefaultSieveScript
+	}
+	return DefaultSieveScript
 }
 
 // sieveExtensions is the set to compile with; the resolution happened once,
@@ -270,7 +298,7 @@ func (s *StandardSieveExecutor) ExecuteSieve(ctx context.Context, recipient Reci
 	// takes the message over or keeps the default's filing (MergeSieveResults). A
 	// script that fails to compile or run leaves the result before it standing.
 	result, err := ResolveDefaultJunk(ctx, s.DeliveryCtx.RDB, recipient.AccountID,
-		s.evaluate(ctx, recipient, sieveCtx, DefaultSieveScript, "default"))
+		s.evaluate(ctx, recipient, sieveCtx, s.defaultSieveScript(), "default"))
 	if err != nil {
 		return nil, err
 	}

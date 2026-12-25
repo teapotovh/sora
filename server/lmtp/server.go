@@ -302,6 +302,7 @@ type LMTPServerOptions struct {
 	FTSRetention                time.Duration
 	MaxMessageSize              int64    // Maximum size for incoming messages in bytes
 	SieveExtensions             []string // Sieve extensions to enable (nil/empty = all default extensions)
+	DefaultSieveScript          string   // Default Sieve script override; empty uses delivery.DefaultSieveScript
 	InsecureAuth                bool     // Allow plaintext authentication over non-TLS connections
 	RedirectRateLimit           int
 	RedirectRateWindow          time.Duration
@@ -407,7 +408,11 @@ func New(appCtx context.Context, name, hostname, addr string, s3 *storage.S3Stor
 	backend.sieveExtensions = sieveengine.EffectiveExtensions(options.SieveExtensions)
 
 	// Parse and cache the default Sieve script at startup
-	compiledDefault, err := sieveengine.CompileScript(defaultSieveScript, backend.sieveExtensions)
+	defaultScript := options.DefaultSieveScript
+	if defaultScript == "" {
+		defaultScript = defaultSieveScript
+	}
+	compiledDefault, err := sieveengine.CompileScript(defaultScript, backend.sieveExtensions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse default Sieve script: %w", err)
 	}
