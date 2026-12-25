@@ -28,7 +28,9 @@ import (
 // integration_tests/adminapi.TestAdminAPI_DeliverMail_HonoursConfiguredSieveExtensions.
 func TestBuildAdminAPIServerOptions_ThreadsSieveExtensions(t *testing.T) {
 	configured := []string{"fileinto", "vacation", "editheader"}
+	const defaultScript = "require \"fileinto\";\nfileinto \"Archive\";\n"
 	deps := &serverDependencies{
+		defaultSieveScript: defaultScript,
 		config: config.Config{
 			Sieve: config.SieveConfig{EnabledExtensions: configured},
 		},
@@ -45,6 +47,32 @@ func TestBuildAdminAPIServerOptions_ThreadsSieveExtensions(t *testing.T) {
 			t.Fatalf("[sieve] enabled_extensions altered on the way to the Admin API options: got %v, want %v",
 				options.SieveExtensions, configured)
 		}
+	}
+	if options.DefaultSieveScript != defaultScript {
+		t.Fatalf("[sieve] default script did not reach the Admin API options: got %q, want %q",
+			options.DefaultSieveScript, defaultScript)
+	}
+}
+
+func TestBuildLMTPServerOptions_ThreadsSieveConfig(t *testing.T) {
+	configured := []string{"fileinto", "variables"}
+	const defaultScript = "require \"fileinto\";\nfileinto \"Archive\";\n"
+	deps := &serverDependencies{
+		defaultSieveScript: defaultScript,
+		config: config.Config{
+			Sieve: config.SieveConfig{EnabledExtensions: configured},
+		},
+	}
+
+	options := buildLMTPServerOptions(deps, config.ServerConfig{Type: "lmtp", Name: "lmtp", Addr: "127.0.0.1:24"})
+
+	if len(options.SieveExtensions) != len(configured) {
+		t.Fatalf("[sieve] enabled_extensions did not reach the LMTP options: got %v, want %v",
+			options.SieveExtensions, configured)
+	}
+	if options.DefaultSieveScript != defaultScript {
+		t.Fatalf("[sieve] default script did not reach the LMTP options: got %q, want %q",
+			options.DefaultSieveScript, defaultScript)
 	}
 }
 

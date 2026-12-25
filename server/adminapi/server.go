@@ -88,6 +88,7 @@ type Server struct {
 	redirectRateWindow time.Duration                               // Window for redirect limit
 	maxRedirectHops    int                                         // Max redirect hops per message (mail-loop backstop)
 	sieveExtensions    []string                                    // [sieve] enabled_extensions, shared with the LMTP path
+	defaultSieveScript string                                      // [sieve] default_script_file, shared with the LMTP path
 	sharedMailboxes    config.SharedMailboxesConfig                // [shared_mailboxes], which ACL grants honour
 	defaultStorage     *int64                                      // [quota] default_storage_quota in bytes; nil is unlimited
 
@@ -146,6 +147,7 @@ type ServerOptions struct {
 	RedirectRateWindow time.Duration
 	MaxRedirectHops    int
 	SieveExtensions    []string                     // [sieve] enabled_extensions (empty = default set)
+	DefaultSieveScript string                       // [sieve] default_script_file (empty = built-in default script)
 	SharedMailboxes    config.SharedMailboxesConfig // [shared_mailboxes]; allow_anyone_identifier gates ACL grants to "anyone"
 	Quota              config.QuotaConfig           // [quota]: the storage limit accounts are created with
 
@@ -309,6 +311,7 @@ func New(rdb *resilient.ResilientDatabase, options ServerOptions) (*Server, erro
 		redirectRateWindow: options.RedirectRateWindow,
 		maxRedirectHops:    options.MaxRedirectHops,
 		sieveExtensions:    sieveengine.EffectiveExtensions(options.SieveExtensions),
+		defaultSieveScript: options.DefaultSieveScript,
 		sharedMailboxes:    options.SharedMailboxes,
 	}
 	defaultStorage, err := options.Quota.DefaultStorage()

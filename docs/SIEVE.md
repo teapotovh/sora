@@ -114,9 +114,10 @@ script text and the extension set. A changed script is never served from a stale
 
 ## 3. The built-in default script
 
-Every delivery runs a built-in script first, before the user's script. It is compiled into
-Sora ([server/delivery/default.sieve](../server/delivery/default.sieve)). There is no setting to change it
-or turn it off, and there is no other global or per-domain script.
+Every delivery runs a default script first, before the user's script. By default it is compiled into
+Sora ([server/delivery/default.sieve](../server/delivery/default.sieve)). `[sieve] default_script_file`
+replaces it with a script file loaded at startup; the file must compile with the enabled extensions or
+Sora refuses to start. There is no other global or per-domain script.
 
 ```sieve
 require "fileinto";
@@ -153,9 +154,10 @@ What it does:
   a detail whose folder already exists is still filed there.
 - Everything else stays in INBOX.
 
-The script needs the `fileinto`, `envelope`, `mailbox`, `subaddress` and `variables` extensions.
-If `[sieve] enabled_extensions` leaves any of them out, the LMTP server fails to start with
-`failed to parse default Sieve script`.
+The built-in script needs the `fileinto`, `envelope`, `mailbox`, `subaddress` and `variables`
+extensions. If `[sieve] enabled_extensions` leaves any of them out, the LMTP server fails to start with
+`failed to parse default Sieve script`. An operator-provided `default_script_file` is subject to the
+same rule.
 
 ### How the two results are merged
 
@@ -670,9 +672,10 @@ redirect or vacation reply wakes the relay worker at once. They differ in these 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled_extensions` | list of strings | `[]` (the default set of 23) | The extensions scripts may require. Replaces the default set. See [section 4](#4-supported-extensions). |
+| `default_script_file` | string | `""` (built-in script) | Path to a Sieve script that replaces the built-in default script. Read and compiled at startup. |
 | `max_execution_time` | duration | `"2s"` | Budget for one script run and for one regex match. Clamped to 100ms–60s. |
 
-Both are read at startup. A reload (`SIGHUP`) changes nothing; it logs
+All three are read at startup. A reload (`SIGHUP`) changes nothing; it logs
 `Config reload: global settings changed but require restart to take effect` with the changed keys
 in `fields` (for example `sieve.enabled_extensions`). At startup, and in
 `sora-admin config validate`, Sora warns about extension names it does not support.
@@ -701,6 +704,7 @@ enabled_extensions = [
   "mime", "foreverypart", "extracttext", "reject", "ereject",
   "editheader",
 ]
+default_script_file = "/etc/sora/default.sieve"
 max_execution_time = "2s"
 
 [[server]]

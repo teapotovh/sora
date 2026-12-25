@@ -1949,8 +1949,9 @@ type AdminCLIConfig struct {
 
 // SieveConfig holds Sieve script engine configuration
 type SieveConfig struct {
-	EnabledExtensions []string `toml:"enabled_extensions"` // List of enabled Sieve extensions (empty = the default set, without editheader)
-	MaxExecutionTime  string   `toml:"max_execution_time"` // Cooperative script budget and large-input regex deadline (e.g. "2s"); default 2s
+	EnabledExtensions []string `toml:"enabled_extensions"`  // List of enabled Sieve extensions (empty = the default set, without editheader)
+	DefaultScriptFile string   `toml:"default_script_file"` // Path to the default Sieve script run before every user script; empty uses the built-in script
+	MaxExecutionTime  string   `toml:"max_execution_time"`  // Cooperative script budget and large-input regex deadline (e.g. "2s"); default 2s
 }
 
 // GetMaxExecutionTime returns the cooperative Sieve script execution budget and
